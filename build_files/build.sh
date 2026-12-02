@@ -254,7 +254,44 @@ systemctl enable grub-theme-sync.service
 test -L /etc/systemd/system/multi-user.target.wants/grub-theme-sync.service
 
 # ---------------------------------------------------------------------------
-# 6. 版本号：上游版本在前，自己的版本在后（如 45.20261125.0.v0.1.0）
+# 6. 可移动磁盘：改用 KDE 自动挂载
+# ---------------------------------------------------------------------------
+# 基座用 SteamOS 的 99-steamos-automount 规则：每次插入先跑
+# `fsck.<type> -y`（1TB exFAT 要几分钟）再交给 udisks 挂载。
+# 这里改回 Plasma 的 device_automounter：插入即挂载，不做全盘 fsck。
+#
+# 屏蔽规则（等价于 `ujust steamos-automount disable`，用户仍可 enable 撤销）。
+# 基座若改名/删除该规则，这里直接失败，避免 mask 悄悄失效后两套 automount 打架。
+test -f /usr/lib/udev/rules.d/99-steamos-automount.rules
+install -d -m 0755 /etc/udev/rules.d
+ln -sf /dev/null /etc/udev/rules.d/99-steamos-automount.rules
+
+# 打开 KDED 的 device_automounter 模块（Plasma 6 仍读 kded5rc）
+kwriteconfig6 --file /etc/xdg/kded5rc \
+    --group Module-device_automounter --key autoload true
+# kwriteconfig6 新建文件默认 0600，普通用户读不到，必须放宽到 0644
+chmod 0644 /etc/xdg/kded5rc
+
+# 默认：插入时 / 登录时都挂载，包括从未挂载过的设备
+kwriteconfig6 --file /etc/xdg/kded_device_automounterrc \
+    --group General --key AutomountEnabled true
+kwriteconfig6 --file /etc/xdg/kded_device_automounterrc \
+    --group General --key AutomountOnPlugin true
+kwriteconfig6 --file /etc/xdg/kded_device_automounterrc \
+    --group General --key AutomountOnLogin true
+kwriteconfig6 --file /etc/xdg/kded_device_automounterrc \
+    --group General --key AutomountUnknownDevices true
+chmod 0644 /etc/xdg/kded_device_automounterrc
+
+test -L /etc/udev/rules.d/99-steamos-automount.rules
+test "$(readlink /etc/udev/rules.d/99-steamos-automount.rules)" = /dev/null
+grep -qx 'autoload=true' /etc/xdg/kded5rc
+grep -qx 'AutomountEnabled=true' /etc/xdg/kded_device_automounterrc
+test "$(stat -c %a /etc/xdg/kded5rc)" = 644
+test "$(stat -c %a /etc/xdg/kded_device_automounterrc)" = 644
+
+# ---------------------------------------------------------------------------
+# 7. 版本号：上游版本在前，自己的版本在后（如 45.20261125.0.v0.1.0）
 # ---------------------------------------------------------------------------
 # 版本号有两个独立来源，缺一不可：
 #   - OCI label org.opencontainers.image.version → `bootc status` 的 Version
@@ -377,3 +414,6 @@ if [ -f /usr/share/ublue-os/image-info.json ]; then
     test "$(jq -r .version /usr/share/ublue-os/image-info.json)" = "$build_version"
 fi
 test "$(cat /usr/share/bootc-image/upstream-version)" != "$build_version"
+test -L /etc/udev/rules.d/99-steamos-automount.rules
+grep -qx 'autoload=true' /etc/xdg/kded5rc
+grep -qx 'AutomountEnabled=true' /etc/xdg/kded_device_automounterrc

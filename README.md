@@ -15,14 +15,14 @@ FROM ghcr.io/ublue-os/bazzite-dx-nvidia:latest
 | KDE Plasma（Kinoite 基础）、NVIDIA open 驱动与 kargs | 中文语言包 + fcitx5 输入法 |
 | flatpak / Flathub、podman、distrobox、brew | Clash Verge Rev（GUI + TUN） |
 | VS Code、Docker CE、incus/libvirt、Cockpit（DX 变体） | v2rayA（Web UI + 内置核心） |
-| uupd 自动更新、Secure Boot 签名链路 | NVIDIA 锁频、字体、KDE 主题、Vimix GRUB 主题 |
+| uupd 自动更新、Secure Boot 签名链路 | NVIDIA 锁频、字体、KDE 主题、Vimix GRUB 主题、KDE 可移动磁盘自动挂载 |
 
 ## 目录结构（官方约定）
 
 | 路径 | 作用 |
 | --- | --- |
 | `Containerfile` | 只负责选基座、把 `build_files/` + `system_files/` 交给 `build.sh`、跑 `bootc container lint` |
-| `build_files/build.sh` | 所有安装与生成逻辑（按编号分 6 节） |
+| `build_files/build.sh` | 所有安装与生成逻辑（按编号分 7 节） |
 | `build_files/VERSION` | **自己的**语义化版本，改功能/有破坏性变更时 bump |
 | `system_files/` | 静态文件，构建时原样复制到 `/`（含 GRUB 主题与资产库） |
 | `Justfile` | 本地与 CI 的统一入口（`just build` / `build-qcow2` / `run-vm-*` …） |
@@ -73,6 +73,18 @@ Vimix 4K 主题。GRUB 图形分辨率依次尝试 4K / 2560x1600 / 1440p / 1080
 `/usr/share/grub/themes/vimix`，由 `grub-theme-sync.service` 在启动后同步进 `/boot` 并重生成
 `grub.cfg`（第二次启动起可见）。`/usr/share/grub/grub2-themes` 是上游完整资产库（684 图标 /
 20 背景 / 13 字体 / 5 布局），换配色见其中的 `README.md`。
+
+### 6. 可移动磁盘
+
+Bazzite 默认的 SteamOS automount 每次插入都先跑 `fsck.<type> -y`，1TB exFAT 盘要几分钟才挂上。
+本镜像改回 Plasma 的 `device_automounter`：屏蔽 `/usr/lib/udev/rules.d/99-steamos-automount.rules`
+（`/etc/udev/rules.d/` 下同名符号链接指向 `/dev/null`），并在 `/etc/xdg/kded5rc` +
+`/etc/xdg/kded_device_automounterrc` 里默认打开自动挂载（插入时 / 登录时 / 未知设备）。
+
+- 撤销：`sudo rm /etc/udev/rules.d/99-steamos-automount.rules`（或 `ujust steamos-automount enable`），
+  再到「系统设置 → 已连接的设备 → 磁盘和相机 → 设备自动挂载」里关掉。
+- 代价：Game Mode 下不再自动挂载 SD 卡/U 盘（Game Mode 没有 Plasma 的 automounter）。
+- 注意：这只跳过 fsck，不解决 USB 链路本身的问题；`dmesg` 里还有 `err -71` 就先换 USB 3 口/线。
 
 ## 版本号
 
@@ -176,3 +188,5 @@ ls /usr/share/plasma/desktoptheme/Fluent-light
 - 版本 tag 目前不自动清理
 - `system_files/etc/default/grub` 会整体覆盖基座同名文件（`GRUB_CMDLINE_LINUX="rhgb quiet"`）；
   内核参数实际由 bootc 的 kargs 机制管理，不受影响
+- 屏蔽 SteamOS automount 后，Game Mode 不再自动挂载 SD 卡/U 盘；Desktop Mode 不受影响。
+  要恢复：`sudo rm /etc/udev/rules.d/99-steamos-automount.rules`（或 `ujust steamos-automount enable`）
