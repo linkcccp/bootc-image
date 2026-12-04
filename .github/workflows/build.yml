@@ -235,23 +235,35 @@ jobs:
           cat output.env >> "${GITHUB_ENV}"
           echo "构建版本：${IMAGE_VERSION}"
 
-      # This is optional, this provides smaller delta updates
-      - name: Rechunk with rpm-ostree
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          # be careful when upgrading major versions
+          cosign-release: 'v3.1.4'
+
+      - name: Verify chunkah image
+        run: |
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github\.com/coreos/chunkah/' \
+            quay.io/coreos/chunkah:latest
+
+      # chunkah re-splits the image into content-based layers for smaller deltas.
+      - name: Rechunk with chunkah
         id: rechunk
         run: |
-          just ostree-rechunk \
+          just rechunk \
             ${IMAGE_NAME} \
             ${DEFAULT_TAG}
 
-      # If you are feeling adventurous, use the new distro agnostic rechunker
-      # https://github.com/coreos/chunkah
-      # You can delete the Rechunk with rpm-ostree portion then if you use this
-      #- name: Rechunk with Chunkah
-      #  id: rechunk
-      #  run: |
-      #    just rechunk \
-      #      ${IMAGE_NAME} \
-      #      ${DEFAULT_TAG}
+      - name: Verify rechunked image
+        run: |
+          podman run --rm ${IMAGE_NAME}:${DEFAULT_TAG} bootc container lint
+          test "$(podman inspect --format '{{index .Config.Labels "containers.bootc"}}' ${IMAGE_NAME}:${DEFAULT_TAG})" = "1"
+          layers="$(podman inspect --format '{{len .RootFS.Layers}}' ${IMAGE_NAME}:${DEFAULT_TAG})"
+          echo "rechunked layers: ${layers}"
+          test "${layers}" -le 256
+          test "${layers}" -gt 128
 
       - name: Generate Build Tags
         id: gen-build-tags
@@ -291,9 +303,9 @@ jobs:
           ALIAS_TAGS: ${{ steps.gen-build-tags.outputs.alias_tags }}
         run: |
           set -euox pipefail
-          # The rechunker (rpm-ostree compose build-chunked-oci) always emits gzip
-          # layers. Recompress to zstd at push time so the published image matches
-          # the upstream base image and keeps downloads/delta updates smaller.
+          # chunkah --compressed emits gzip layers. Recompress to zstd at push
+          # time so the published image matches the upstream base image and
+          # keeps downloads/delta updates smaller.
           # --force-compression recompresses even if the destination already holds
           # a differently-compressed variant of a layer.
           #
@@ -324,13 +336,6 @@ jobs:
       # your project for others to consume. You will need to create a public and private key
       # using Cosign and save the private key as a repository secret in Github for this workflow
       # to consume. For more details, review the image signing section of the README.
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        with:
-          # be careful when upgrading major versions
-          cosign-release: 'v3.1.4'
-
       - name: Sign container image
         id: sign-image
         if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)

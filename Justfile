@@ -200,15 +200,11 @@ rechunk $target_image=image_name $tag=default_tag:
 
     set -xeuo pipefail
 
-    # TODO: pin chunkah image to hash once mature enough
-    # You may run into space issues on github runners as we are making a
-    # complete copy of the image, which likely has no shared layers, unless your
-    # base image is also using chunkah
+    # chunkah writes a complete copy of the image, so use RUNNER_TEMP when CI
+    # provides it; the repo/root disk may not have enough space.
     CHUNKAH_CONFIG_FILE="$(mktemp)"
 
-    # You may omit the current directory here if you are confident that you
-    # won't run out of space on /tmp for your image
-    CHUNKAH_OUTPUT_DIR="$(mktemp -d ./"${target_image}"_chunkah_XXXXXX)"
+    CHUNKAH_OUTPUT_DIR="$(mktemp -d "${RUNNER_TEMP:-.}/${target_image}_chunkah_XXXXXX")"
 
     trap 'rm -f "${CHUNKAH_CONFIG_FILE}"; rm -rf "${CHUNKAH_OUTPUT_DIR}"' EXIT
     podman inspect "${target_image}:${tag}" > "${CHUNKAH_CONFIG_FILE}"
@@ -221,8 +217,9 @@ rechunk $target_image=image_name $tag=default_tag:
       build \
       --verbose \
       --compressed \
-      --max-layers 128 \
+      --max-layers 256 \
       --prune /sysroot/ \
+      --prune /run/ \
       --label ostree.commit- --label ostree.final-diffid- \
       --config /chunkah-config.json \
       --output oci:/run/out/chunked
