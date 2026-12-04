@@ -70,40 +70,154 @@ jobs:
           echo "IMAGE_REGISTRY=${IMAGE_REGISTRY,,}" >> ${GITHUB_ENV}
           echo "IMAGE_NAME=${IMAGE_NAME,,}" >> ${GITHUB_ENV}
 
-      # Resolve the upstream rpm URLs with the workflow token and pass them to the
-      # build as build args. Anonymous calls to api.github.com are limited to 60
-      # req/h per shared runner IP, which randomly fails the build with HTTP 403.
-      # The token itself never enters the build container or the image.
-      - name: Resolve upstream RPM URLs
+      # The GitHub web download paths (/releases/download/, /archive/) are
+      # subject to anonymous rate limits and have returned 403/504 on hosted
+      # runners. Resolve release assets by ID and download everything through
+      # authenticated GitHub endpoints instead; the token never enters the build
+      # container or image, and the files are passed to build.sh via the build
+      # context.
+      - name: Resolve upstream assets
+        id: upstream-assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNNER_ARCH: ${{ runner.arch }}
         run: |
           set -euo pipefail
 
           api() {
-            curl -fsSL --retry 3 --retry-all-errors \
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H 'Accept: application/vnd.github+json' "$1"
           }
 
-          clash_url="$(api https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest |
-            jq -er '[.assets[] | select(.name | test("\\.(x86_64|amd64|x64)\\.rpm$"; "i"))][0].browser_download_url')"
-
           case "$(uname -m)" in
-            x86_64)  rpmarch=x64 ;;
-            aarch64) rpmarch=arm64 ;;
+            x86_64)
+              rpmarch=x64
+              clash_pattern='\.(x86_64|amd64|x64)\.rpm$'
+              ;;
+            aarch64)
+              rpmarch=arm64
+              clash_pattern='\.(aarch64|arm64)\.rpm$'
+              ;;
             *)
-              echo "v2rayA rpm 不支持的运行器架构：$(uname -m)" >&2
+              echo "不支持的运行器架构：$(uname -m)" >&2
               exit 1
               ;;
           esac
-          v2raya_tag="$(api https://api.github.com/repos/v2rayA/v2rayA/releases/latest | jq -er .tag_name)"
-          v2raya_url="https://github.com/v2rayA/v2rayA/releases/download/${v2raya_tag}/installer_redhat_${rpmarch}_${v2raya_tag#v}.rpm"
 
-          echo "CLASH_VERGE_RPM_URL=${clash_url}" >> "${GITHUB_ENV}"
-          echo "V2RAYA_RPM_URL=${v2raya_url}" >> "${GITHUB_ENV}"
-          echo "Clash Verge 安装包地址：${clash_url}"
-          echo "v2rayA 安装包地址：${v2raya_url}"
+          clash_json="$(api https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest)"
+          clash_id="$(jq -er --arg re "${clash_pattern}" \
+            '[.assets[] | select(.name | test($re; "i"))][0].id' <<<"${clash_json}")"
+          clash_name="$(jq -er --arg re "${clash_pattern}" \
+            '[.assets[] | select(.name | test($re; "i"))][0].name' <<<"${clash_json}")"
+
+          v2raya_json="$(api https://api.github.com/repos/v2rayA/v2rayA/releases/latest)"
+          v2raya_tag="$(jq -er .tag_name <<<"${v2raya_json}")"
+          v2raya_name="installer_redhat_${rpmarch}_${v2raya_tag#v}.rpm"
+          v2raya_id="$(jq -er --arg name "${v2raya_name}" \
+            '[.assets[] | select(.name == $name)][0].id' <<<"${v2raya_json}")"
+
+          # Maple Mono is pinned; build.sh verifies its SHA256.
+          maple_json="$(api https://api.github.com/repos/subframe7536/maple-font/releases/tags/v7.9)"
+          maple_id="$(jq -er '[.assets[] | select(.name == "MapleMonoNormal-NF-CN.zip")][0].id' <<<"${maple_json}")"
+
+          # JetBrains Mono tracks the latest release.
+          jbmono_json="$(api https://api.github.com/repos/ryanoasis/nerd-fonts/releases/latest)"
+          jbmono_tag="$(jq -er .tag_name <<<"${jbmono_json}")"
+          jbmono_id="$(jq -er '[.assets[] | select(.name == "JetBrainsMono.zip")][0].id' <<<"${jbmono_json}")"
+
+          # Theme archives are pinned commits; the API tarball endpoint redirects
+          # to codeload, which is a different backend from /archive/.
+          fluent_kde_ref=44794f29c89de994b0179aebabd2f5776c90d236
+          fluent11_ref=11c74905bc51be17f1e5b65fc46c02d6c6280577
+
+          cache_key="assets-v1-${RUNNER_ARCH}-${clash_id}-${v2raya_id}-${maple_id}-${jbmono_id}-${fluent_kde_ref}-${fluent11_ref}"
+
+          {
+            echo "clash_id=${clash_id}"
+            echo "clash_name=${clash_name}"
+            echo "v2raya_id=${v2raya_id}"
+            echo "v2raya_name=${v2raya_name}"
+            echo "maple_id=${maple_id}"
+            echo "jbmono_id=${jbmono_id}"
+            echo "jbmono_tag=${jbmono_tag}"
+            echo "fluent_kde_ref=${fluent_kde_ref}"
+            echo "fluent11_ref=${fluent11_ref}"
+            echo "cache_key=${cache_key}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Clash Verge: ${clash_name} (asset ${clash_id})"
+          echo "v2rayA: ${v2raya_name} (asset ${v2raya_id})"
+          echo "Maple Mono: asset ${maple_id}"
+          echo "JetBrains Mono: ${jbmono_tag} (asset ${jbmono_id})"
+          echo "Fluent-kde: ${fluent_kde_ref}"
+          echo "Fluent11: ${fluent11_ref}"
+
+      # Reuse a successful prefetch across runs. The key includes the runner arch
+      # and every resolved upstream version/asset ID, so any upstream change
+      # produces a fresh cache. Restore and save are separate steps so verified
+      # assets are cached even if a later build step fails.
+      - name: Restore cached upstream assets
+        id: asset-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_files/downloads
+          key: ${{ steps.upstream-assets.outputs.cache_key }}
+
+      - name: Prefetch upstream assets
+        if: steps.asset-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLASH_ID: ${{ steps.upstream-assets.outputs.clash_id }}
+          V2RAYA_ID: ${{ steps.upstream-assets.outputs.v2raya_id }}
+          MAPLE_ID: ${{ steps.upstream-assets.outputs.maple_id }}
+          JBMONO_ID: ${{ steps.upstream-assets.outputs.jbmono_id }}
+          FLUENT_KDE_REF: ${{ steps.upstream-assets.outputs.fluent_kde_ref }}
+          FLUENT11_REF: ${{ steps.upstream-assets.outputs.fluent11_ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p build_files/downloads
+
+          download_asset() {
+            local repo="$1" asset_id="$2" dest="$3"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H 'Accept: application/octet-stream' \
+              -o "${dest}" \
+              "https://api.github.com/repos/${repo}/releases/assets/${asset_id}"
+          }
+
+          download_tarball() {
+            local repo="$1" ref="$2" dest="$3"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H 'Accept: application/vnd.github+json' \
+              -o "${dest}" \
+              "https://api.github.com/repos/${repo}/tarball/${ref}"
+          }
+
+          download_asset clash-verge-rev/clash-verge-rev "${CLASH_ID}" build_files/downloads/clash-verge.rpm
+          download_asset v2rayA/v2rayA "${V2RAYA_ID}" build_files/downloads/v2raya.rpm
+          download_asset subframe7536/maple-font "${MAPLE_ID}" build_files/downloads/maple.zip
+          download_asset ryanoasis/nerd-fonts "${JBMONO_ID}" build_files/downloads/jbmono.zip
+          download_tarball vinceliuice/Fluent-kde "${FLUENT_KDE_REF}" build_files/downloads/fluent-kde.tar.gz
+          download_tarball luisrguerra/fluent11-icon-theme "${FLUENT11_REF}" build_files/downloads/fluent11.tar.gz
+
+      - name: Verify prefetched assets
+        run: |
+          set -euo pipefail
+          for f in clash-verge.rpm v2raya.rpm maple.zip jbmono.zip \
+                   fluent-kde.tar.gz fluent11.tar.gz; do
+            test -s "build_files/downloads/${f}"
+          done
+          ls -lh build_files/downloads
+
+      - name: Save upstream assets to cache
+        if: steps.asset-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build_files/downloads
+          key: ${{ steps.upstream-assets.outputs.cache_key }}
 
       # This actually builds the container image
       - name: Build Image

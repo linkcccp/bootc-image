@@ -169,8 +169,8 @@ build $target_image=image_name $tag=default_tag:
     BUILD_ARGS+=("--build-arg" "BUILD_REVISION=${BUILD_REVISION}")
     BUILD_ARGS+=("--build-arg" "BUILD_CREATED=${BUILD_CREATED}")
 
-    # CI resolves the upstream rpm URLs through an authenticated GitHub API call and
-    # exports them; forward them so build.sh skips its anonymous (rate-limited) fallback.
+    # Optional manual overrides for the upstream rpm URLs. CI prefetches the
+    # assets into build_files/downloads instead, so these are normally unset.
     for var in CLASH_VERGE_RPM_URL V2RAYA_RPM_URL; do
         if [[ -n "${!var:-}" ]]; then
             BUILD_ARGS+=("--build-arg" "${var}=${!var}")

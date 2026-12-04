@@ -63,7 +63,7 @@ install -d -m 0755 \
 # 2. 代理
 # ---------------------------------------------------------------------------
 # Clash Verge Rev：Tauri GUI + clash-verge-service（TUN 模式的特权 helper）。
-# 上游只发 GitHub Release 的 rpm；CI 传入 URL，本地构建回退到 GitHub API。
+# 上游只发 GitHub Release 的 rpm；CI 预下载，本地构建回退到 GitHub API。
 #
 # 注意：2.5.x 起 rpm **不再自带 systemd 单元**，只带 clash-verge-service-install。
 # 该安装器会把服务二进制复制到 /var/lib/clash-verge-service/ 并把单元写进
@@ -72,19 +72,29 @@ install -d -m 0755 \
 # 装出来的东西落在可写层，bootc 升级不会丢。
 dnf5 install -y curl jq
 
-url="${CLASH_VERGE_RPM_URL:-}"
-if [ -z "$url" ]; then
-    url="$(curl -fsSL --retry 3 --retry-all-errors \
-        -H 'Accept: application/vnd.github+json' \
-        https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest |
-        jq -er '[.assets[] | select(.name | test("\\.(x86_64|amd64|x64)\\.rpm$"; "i"))][0].browser_download_url')"
+# CI 会把上游文件预下载到 build_files/downloads/（ctx 阶段里的 /downloads，
+# 挂载后是 /ctx/downloads）；本地构建没有这些文件时再回退到在线下载。
+clash_rpm=/ctx/downloads/clash-verge.rpm
+if [ ! -s "${clash_rpm}" ]; then
+    url="${CLASH_VERGE_RPM_URL:-}"
+    if [ -z "$url" ]; then
+        # 匿名 API 只有 60 次/小时，但比 /releases/download/ 的网页下载路径稳。
+        asset_id="$(curl -fsSL --retry 3 --retry-all-errors \
+            -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/latest |
+            jq -er '[.assets[] | select(.name | test("\\.(x86_64|amd64|x64)\\.rpm$"; "i"))][0].id')"
+        url="https://api.github.com/repos/clash-verge-rev/clash-verge-rev/releases/assets/${asset_id}"
+    fi
+    if [ -z "$url" ]; then
+        echo "无法解析 Clash Verge rpm 地址（匿名 GitHub API 可能被限流？可通过 CLASH_VERGE_RPM_URL 传入）" >&2
+        exit 1
+    fi
+    curl -fsSL --retry 3 --retry-all-errors \
+        -H 'Accept: application/octet-stream' \
+        -o /tmp/clash-verge.rpm "$url"
+    clash_rpm=/tmp/clash-verge.rpm
 fi
-if [ -z "$url" ]; then
-    echo "无法解析 Clash Verge rpm 地址（匿名 GitHub API 可能被限流？可通过 CLASH_VERGE_RPM_URL 传入）" >&2
-    exit 1
-fi
-curl -fsSL --retry 3 --retry-all-errors -o /tmp/clash-verge.rpm "$url"
-dnf5 install -y /tmp/clash-verge.rpm
+dnf5 install -y "${clash_rpm}"
 rm -f /tmp/clash-verge.rpm
 dnf5 clean all
 test -x /usr/bin/clash-verge-service
@@ -96,7 +106,7 @@ test -n "$(find /usr/share/applications -maxdepth 1 -iname '*clash*' -print -qui
 # 否则启动即报 CORE_VERSION_MISMATCH。官方 redhat rpm 里主程序、配套核心、
 # systemd 单元和 /usr/share/v2raya/{geoip,geosite}.dat 齐全，且依赖只有
 # rpmlib(...)，不需要 Fedora 仓库里没有的 v2ray/xray 包，所以直接装它。
-# CI 传入经认证 API 解析出的 rpm 地址；本地构建回退到公开 API（可能撞限流）。
+# CI 预下载 rpm 到 build_files/downloads；本地构建回退到公开 API（可能撞限流）。
 dnf5 install -y nftables iproute
 
 arch="${TARGETARCH:-}"
@@ -116,20 +126,29 @@ case "$arch" in
         ;;
 esac
 
-url="${V2RAYA_RPM_URL:-}"
-if [ -z "$url" ]; then
-    tag="$(curl -fsSL --retry 3 --retry-all-errors \
-        -H 'Accept: application/vnd.github+json' \
-        https://api.github.com/repos/v2rayA/v2rayA/releases/latest | jq -er .tag_name)"
-    ver="${tag#v}"
-    url="https://github.com/v2rayA/v2rayA/releases/download/${tag}/installer_redhat_${rpmarch}_${ver}.rpm"
+v2raya_rpm=/ctx/downloads/v2raya.rpm
+if [ ! -s "${v2raya_rpm}" ]; then
+    url="${V2RAYA_RPM_URL:-}"
+    if [ -z "$url" ]; then
+        json="$(curl -fsSL --retry 3 --retry-all-errors \
+            -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/repos/v2rayA/v2rayA/releases/latest)"
+        tag="$(jq -er .tag_name <<<"${json}")"
+        name="installer_redhat_${rpmarch}_${tag#v}.rpm"
+        asset_id="$(jq -er --arg name "${name}" \
+            '[.assets[] | select(.name == $name)][0].id' <<<"${json}")"
+        url="https://api.github.com/repos/v2rayA/v2rayA/releases/assets/${asset_id}"
+    fi
+    if [ -z "$url" ]; then
+        echo "无法解析 v2rayA rpm 地址（匿名 GitHub API 可能被限流？可通过 V2RAYA_RPM_URL 传入）" >&2
+        exit 1
+    fi
+    curl -fsSL --retry 3 --retry-all-errors \
+        -H 'Accept: application/octet-stream' \
+        -o /tmp/v2raya.rpm "$url"
+    v2raya_rpm=/tmp/v2raya.rpm
 fi
-if [ -z "$url" ]; then
-    echo "无法解析 v2rayA rpm 地址（匿名 GitHub API 可能被限流？可通过 V2RAYA_RPM_URL 传入）" >&2
-    exit 1
-fi
-curl -fsSL --retry 3 --retry-all-errors -o /tmp/v2raya.rpm "$url"
-dnf5 install -y /tmp/v2raya.rpm
+dnf5 install -y "${v2raya_rpm}"
 rm -f /tmp/v2raya.rpm
 test -x /usr/bin/v2raya
 test -x /usr/bin/v2raya_core
@@ -158,26 +177,34 @@ test -L /etc/systemd/system/multi-user.target.wants/nvidia-clock-ac.service
 # ---------------------------------------------------------------------------
 # Maple Mono Normal NF CN：等宽 + 中文字形（OFL）。
 dnf5 install -y unzip gtk-update-icon-cache
-curl -fsSL --retry 3 --retry-all-errors -o /tmp/maple.zip \
-    https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMonoNormal-NF-CN.zip
+maple_zip=/ctx/downloads/maple.zip
+if [ ! -s "${maple_zip}" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o /tmp/maple.zip \
+        https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMonoNormal-NF-CN.zip
+    maple_zip=/tmp/maple.zip
+fi
 printf '%s  %s\n' \
     24aeb14ed756d78b112e6692ea02c669e16afaa0f01e7bfdbb37d2e63fa45fa7 \
-    /tmp/maple.zip | sha256sum -c -
+    "${maple_zip}" | sha256sum -c -
 install -d /usr/share/fonts/maple-mono /usr/share/licenses/maple-font
-unzip -q -j /tmp/maple.zip \
+unzip -q -j "${maple_zip}" \
     MapleMonoNormal-NF-CN-Regular.ttf \
     MapleMonoNormal-NF-CN-Bold.ttf \
     MapleMonoNormal-NF-CN-Italic.ttf \
     MapleMonoNormal-NF-CN-BoldItalic.ttf \
     -d /usr/share/fonts/maple-mono
-unzip -p /tmp/maple.zip LICENSE.txt > /usr/share/licenses/maple-font/LICENSE.txt
+unzip -p "${maple_zip}" LICENSE.txt > /usr/share/licenses/maple-font/LICENSE.txt
 rm -f /tmp/maple.zip
 
 # JetBrains Mono Nerd Font：全部变体。
 install -d /usr/share/fonts/nerd-fonts/JetBrainsMono
-curl -fsSL --retry 3 --retry-all-errors -o /tmp/jbmono.zip \
-    https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip
-unzip -q -j -o /tmp/jbmono.zip '*.ttf' -d /usr/share/fonts/nerd-fonts/JetBrainsMono
+jbmono_zip=/ctx/downloads/jbmono.zip
+if [ ! -s "${jbmono_zip}" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o /tmp/jbmono.zip \
+        https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip
+    jbmono_zip=/tmp/jbmono.zip
+fi
+unzip -q -j -o "${jbmono_zip}" '*.ttf' -d /usr/share/fonts/nerd-fonts/JetBrainsMono
 rm -f /tmp/jbmono.zip
 fc-cache -f /usr/share/fonts
 
@@ -185,17 +212,27 @@ fc-cache -f /usr/share/fonts
 # install.sh 检测到 root 时会自动装进 /usr/share/{aurorae,plasma,color-schemes}，
 # 正是我们要的系统级位置，不需要额外的 --dest。
 install -d /tmp/fluent-kde
-curl -fsSL --retry 3 --retry-all-errors \
-    https://github.com/vinceliuice/Fluent-kde/archive/44794f29c89de994b0179aebabd2f5776c90d236.tar.gz |
-    tar -xz --strip-components=1 -C /tmp/fluent-kde
+fluent_kde_archive=/ctx/downloads/fluent-kde.tar.gz
+if [ -s "${fluent_kde_archive}" ]; then
+    tar -xzf "${fluent_kde_archive}" -C /tmp/fluent-kde --strip-components=1
+else
+    curl -fsSL --retry 3 --retry-all-errors \
+        https://github.com/vinceliuice/Fluent-kde/archive/44794f29c89de994b0179aebabd2f5776c90d236.tar.gz |
+        tar -xz --strip-components=1 -C /tmp/fluent-kde
+fi
 (cd /tmp/fluent-kde && bash ./install.sh --theme default --color light)
 install -D -m 0644 /tmp/fluent-kde/LICENSE /usr/share/licenses/fluent-kde/LICENSE
 rm -rf /tmp/fluent-kde /root/.config/Kvantum
 rm -f /root/.Xresources
 install -d /tmp/fluent11
-curl -fsSL --retry 3 --retry-all-errors \
-    https://github.com/luisrguerra/fluent11-icon-theme/archive/11c74905bc51be17f1e5b65fc46c02d6c6280577.tar.gz |
-    tar -xz --strip-components=1 -C /tmp/fluent11
+fluent11_archive=/ctx/downloads/fluent11.tar.gz
+if [ -s "${fluent11_archive}" ]; then
+    tar -xzf "${fluent11_archive}" -C /tmp/fluent11 --strip-components=1
+else
+    curl -fsSL --retry 3 --retry-all-errors \
+        https://github.com/luisrguerra/fluent11-icon-theme/archive/11c74905bc51be17f1e5b65fc46c02d6c6280577.tar.gz |
+        tar -xz --strip-components=1 -C /tmp/fluent11
+fi
 cp -a /tmp/fluent11/fluent11 /usr/share/icons/
 install -D -m 0644 /tmp/fluent11/LICENSE /usr/share/licenses/fluent11-icon-theme/LICENSE
 rm -rf /tmp/fluent11

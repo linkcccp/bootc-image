@@ -162,6 +162,7 @@ podman build -t ghcr.io/linkcccp/bootc-image:latest .
   ```
 
 - `build.yml` 的 checkout 必须保留 `lfs: true`，否则 GRUB 资源会以 LFS 指针形式进入镜像
+- 构建前会用 `GITHUB_TOKEN` 把 Clash Verge / v2rayA / 字体 / 主题源码下载到 `build_files/downloads/`（`actions/cache` 按上游版本缓存），`build.sh` 优先使用这些文件；该目录已 gitignore，也不会进入最终镜像。本地构建没有该目录时回退到在线下载
 - rechunk（`rpm-ostree compose build-chunked-oci`）固定产出 gzip 层，推送时会用 `podman push --compression-format=zstd --force-compression` 重压成 zstd，与上游基座一致、体积更小；重压会丢层上的 `ostree.components` 注解，所以第一个 tag 会在循环结束后补推一次（复用已上传的 zstd blob，注解得以保留）
 - ISO 构建用的是 registry 上的 `:latest`，所以先让 `build.yml` 成功推送过一次
 

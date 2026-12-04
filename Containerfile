@@ -23,9 +23,10 @@ FROM ghcr.io/ublue-os/bazzite-dx-nvidia:latest
 ##
 ## We make /opt a real directory: see the "[IM]MUTABLE /opt" block in build_files/build.sh.
 
-### CI-INJECTED RPM URLS
-## Optional overrides so CI can resolve the latest upstream rpm through an authenticated
-## GitHub API call instead of the rate-limited anonymous fallback inside build.sh.
+### RPM URL OVERRIDES
+## Optional manual overrides. CI pre-downloads upstream assets into
+## build_files/downloads/ (visible inside the build as /ctx/downloads/) so the
+## image build does not depend on anonymous GitHub downloads.
 ARG CLASH_VERGE_RPM_URL=""
 ARG V2RAYA_RPM_URL=""
 
